@@ -1280,4 +1280,12 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # ``main`` imports sounddevice. Loading it lazily inside ``asyncio.run``,
+    # after the Qt panel test ([10]) has created a QApplication, segfaults on
+    # macOS. Prime the module before the event loop starts.
+    import main as _jarvis_main  # noqa: F401
+
     sys.exit(asyncio.run(main()))
