@@ -48,6 +48,23 @@ Do **not** start a separate GUI program (`subprocess` running a PyQt script)
 to work around this rule. It hides every error from the user, and the app
 already has a screen for it.
 
+### Live voice catalog (network → Qt)
+
+When the UI needs a list from the Voices API (or any slow network call that
+fills a widget), use the same pattern as the customise overlay:
+
+```
+worker thread: core.live_voices.list_live_voices()
+       → MainWindow._live_voices_sig.emit(result dict)
+       → slot on Qt thread: CustomizeOverlay.apply_voice_catalog(result)
+```
+
+`JarvisUI.request_live_voice_catalog()` only schedules the worker on
+`MainWindow`; it never touches `QComboBox` or other widgets from the worker.
+`list_live_voices` returns `{ok, voices, error}` and does not raise — the overlay
+shows errors and leaves the saved voice unchanged until the user picks from a
+successful catalog.
+
 ## Plugins
 
 A plugin is one file `plugins/<name>.py` (no leading underscore) with:

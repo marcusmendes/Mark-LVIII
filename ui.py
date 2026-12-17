@@ -266,6 +266,10 @@ class JarvisUI:
         """Thread-safe: display content in the panel below the HUD."""
         self._win._content_sig.emit(title[:48], text[:4000])
 
+    def request_live_voice_catalog(self, force_refresh: bool = False) -> None:
+        """Thread-safe: populate the customise overlay's Live voice picker."""
+        self._win.request_live_voice_catalog(force_refresh=force_refresh)
+
     def show_code_job(self, job: dict) -> None:
         """Thread-safe: draw the coding agent's live progress in the panel."""
         self._win._codejob_sig.emit(dict(job))

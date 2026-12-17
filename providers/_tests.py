@@ -1074,6 +1074,177 @@ def test_panel_settings_survive():
             cfg_file.unlink(missing_ok=True)
 
 
+def test_live_voices_catalog():
+    """core/live_voices — mocked Voices API HTTP, cache, and error shapes."""
+    from unittest.mock import patch
+
+    import httpx
+
+    from core import live_voices as lv
+
+    section("[20] Live voice catalog (Voices API)")
+
+    lv.clear_live_voice_cache()
+
+    def ok_get(url, **kwargs):
+        assert "generativelanguage.googleapis.com" in url
+        return httpx.Response(
+            200,
+            json={
+                "voices": [
+                    {"id": "Puck", "displayName": "Puck"},
+                    {"id": "Charon", "description": "Deep"},
+                ],
+            },
+        )
+
+    pages = {"n": 0}
+
+    def paged_get(url, **kwargs):
+        pages["n"] += 1
+        if pages["n"] == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "voices": [{"id": "Kore", "displayName": "Kore"}],
+                    "nextPageToken": "t2",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"voices": [{"id": "Aoede", "displayName": "Aoede"}]},
+        )
+
+    with patch.object(lv, "_api_key", return_value="test-key"):
+        r1 = lv.list_live_voices(force_refresh=True, http_get=ok_get)
+        check("successful fetch returns voices", r1["ok"] and len(r1["voices"]) == 2)
+        check("no error on success", r1["error"] is None)
+        ids = {v["id"] for v in r1["voices"]}
+        check("parse includes display names", ids == {"Charon", "Puck"})
+
+        r2 = lv.list_live_voices(http_get=ok_get)
+        check("cache reused without extra pages", pages["n"] == 0 and len(r2["voices"]) == 2)
+
+        lv.clear_live_voice_cache()
+        pages["n"] = 0
+        r3 = lv.list_live_voices(force_refresh=True, http_get=paged_get)
+        check("pagination merges pages", len(r3["voices"]) == 2)
+
+        def unauthorized_get(url, **kwargs):
+            return httpx.Response(401, json={"error": "nope"})
+
+        lv.clear_live_voice_cache()
+        r4 = lv.list_live_voices(force_refresh=True, http_get=unauthorized_get)
+        check("401 returns structured error", not r4["ok"] and r4["error"]["code"] == "unauthorized")
+
+        def bad_json_get(url, **kwargs):
+            return httpx.Response(200, content=b"not json")
+
+        lv.clear_live_voice_cache()
+        r5 = lv.list_live_voices(force_refresh=True, http_get=bad_json_get)
+        check("invalid JSON returns structured error",
+              not r5["ok"] and r5["error"]["code"] == "invalid_body")
+
+        lv.clear_live_voice_cache()
+        with patch.object(lv, "_api_key", return_value=""):
+            r6 = lv.list_live_voices(force_refresh=True)
+        check("missing key returns no_key", not r6["ok"] and r6["error"]["code"] == "no_key")
+
+    lv.clear_live_voice_cache()
+
+
+def test_live_speech_language_and_voice_config():
+    """Config defaults and SpeechConfig fields main.py passes to Gemini Live."""
+    from google.genai import types
+
+    from memory.config_manager import (CONFIG_FILE, DEFAULT_VOICE,
+                                       get_speech_language_code, get_voice,
+                                       load_api_keys, save_speech_language_code,
+                                       save_voice)
+
+    section("[18] Live speech language and voice config")
+
+    cfg_file = CONFIG_FILE
+    had_config = cfg_file.exists()
+    snapshot = json.loads(cfg_file.read_text(encoding="utf-8")) if had_config else {}
+
+    def put_config(data: dict) -> None:
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        cfg_file.write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+    def restore() -> None:
+        if had_config:
+            put_config(snapshot)
+        else:
+            cfg_file.unlink(missing_ok=True)
+
+    try:
+        data = dict(snapshot)
+        data.pop("speech_language_code", None)
+        put_config(data)
+        check("missing speech_language_code defaults to pt-BR",
+              get_speech_language_code() == "pt-BR")
+
+        save_speech_language_code("en-US")
+        check("en-US round-trips", get_speech_language_code() == "en-US")
+        save_speech_language_code("not a locale")
+        check("invalid language code is not kept raw",
+              load_api_keys().get("speech_language_code") == "pt-BR")
+        check("invalid language code reads as pt-BR",
+              get_speech_language_code() == "pt-BR")
+
+        data = dict(load_api_keys())
+        data["voice_name"] = "Kore"
+        put_config(data)
+        check("legacy prebuilt voice is kept", get_voice() == "Kore")
+
+        data["voice_name"] = "voice_test-id_01"
+        put_config(data)
+        check("voice_ API id is kept", get_voice() == "voice_test-id_01")
+
+        save_voice("totally invalid voice name")
+        check("invalid voice_name resolves to default", get_voice() == DEFAULT_VOICE)
+        check("invalid voice_name is not persisted",
+              load_api_keys().get("voice_name") == DEFAULT_VOICE)
+
+        data = dict(load_api_keys())
+        data.pop("speech_language_code", None)
+        put_config(data)
+        from main import build_live_voice_config
+
+        data["voice_name"] = "Kore"
+        put_config(data)
+        pre = build_live_voice_config(get_voice())
+        check(
+            "prebuilt voice uses prebuilt_voice_config",
+            pre.prebuilt_voice_config is not None
+            and pre.prebuilt_voice_config.voice_name == "Kore"
+            and pre.voice is None,
+        )
+
+        data["voice_name"] = "voice_test-id_01"
+        put_config(data)
+        rep = build_live_voice_config(get_voice())
+        check(
+            "voice_ id uses VoiceConfig.voice speaker field",
+            rep.voice == "voice_test-id_01"
+            and rep.prebuilt_voice_config is None,
+        )
+
+        speech = types.SpeechConfig(
+            language_code=get_speech_language_code(),
+            voice_config=build_live_voice_config(get_voice()),
+        )
+        check("SpeechConfig carries default language_code",
+              speech.language_code == "pt-BR")
+        check(
+            "catalog voice_ selection maps to replicated branch",
+            speech.voice_config.voice == "voice_test-id_01",
+        )
+    finally:
+        restore()
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 async def main() -> int:
     print("providers self-test")
@@ -1096,6 +1267,8 @@ async def main() -> int:
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
     test_panel_settings_survive()
+    test_live_speech_language_and_voice_config()
+    test_live_voices_catalog()
 
     print(f"\n{'=' * 56}")
     print(f"{_ok} passed, {_fail} failed")

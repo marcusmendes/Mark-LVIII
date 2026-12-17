@@ -1,6 +1,7 @@
 import functools
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -141,28 +142,84 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
     _write_config(data)
 
 
+# ── Live speech language ───────────────────────────────────────────────────
+DEFAULT_SPEECH_LANGUAGE = "pt-BR"
+# Subset of BCP-47: language plus optional subtags (region, script, …).
+_SPEECH_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
+
+
+def _normalize_speech_language_code(code: str) -> str:
+    """Return a BCP-47 tag for storage, or pt-BR when the input is empty/invalid."""
+    c = (code or "").strip()
+    if not c or not _SPEECH_LANGUAGE_RE.match(c):
+        return DEFAULT_SPEECH_LANGUAGE
+    lang, _, rest = c.partition("-")
+    if not rest:
+        return lang.lower()
+    if len(rest) == 2 and rest.isalpha():
+        return f"{lang.lower()}-{rest.upper()}"
+    return f"{lang.lower()}-{rest}"
+
+
+def get_speech_language_code() -> str:
+    """Gemini Live `SpeechConfig.language_code`; defaults to pt-BR when unset."""
+    raw = (load_api_keys().get("speech_language_code") or "").strip()
+    if not raw:
+        return DEFAULT_SPEECH_LANGUAGE
+    return _normalize_speech_language_code(raw)
+
+
+@_locked
+def save_speech_language_code(code: str) -> None:
+    """Persist Live speech language. Invalid codes are stored as pt-BR."""
+    _patch_config(speech_language_code=_normalize_speech_language_code(code))
+
+
 # ── Assistant voice ──────────────────────────────────────────────────────────
-# Gemini Live prebuilt voices. Names are proper nouns — identical in every
-# language, so this list is safe to show verbatim in any locale.
+# Legacy prebuilt names kept for format validation only; the customise overlay
+# loads the live catalog from the Voices API (see core/live_voices.py).
 AVAILABLE_VOICES = ["Charon", "Puck", "Kore", "Fenrir", "Aoede"]
 DEFAULT_VOICE    = "Charon"
+
+# Format-only validation: whether Google accepts the ID is not checked here
+# (the dynamic voice picker in a later change verifies against the API).
+_VOICE_PREBUILT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_VOICE_API_ID_RE = re.compile(r"^voice_[A-Za-z0-9_-]+$")
+
+
+def _is_valid_voice_name(voice_name: str) -> bool:
+    v = (voice_name or "").strip()
+    if not v or any(ch.isspace() for ch in v):
+        return False
+    if any(ord(ch) < 32 for ch in v):
+        return False
+    if v in AVAILABLE_VOICES:
+        return True
+    if _VOICE_API_ID_RE.match(v):
+        return True
+    return bool(_VOICE_PREBUILT_RE.match(v))
+
+
+def _normalize_voice_name(voice_name: str) -> str:
+    v = (voice_name or "").strip()
+    return v if _is_valid_voice_name(v) else DEFAULT_VOICE
 
 
 def get_voice() -> str:
     """Return the configured Live voice, falling back to the default if unset
-    or if the stored value is not a voice we recognise."""
+    or if the stored value fails format validation."""
     v = load_api_keys().get("voice_name", DEFAULT_VOICE) or DEFAULT_VOICE
-    return v if v in AVAILABLE_VOICES else DEFAULT_VOICE
+    v = (v or "").strip() or DEFAULT_VOICE
+    return v if _is_valid_voice_name(v) else DEFAULT_VOICE
 
 
 @_locked
 def save_voice(voice_name: str) -> None:
-    """Persist the chosen Live voice. Unknown names collapse to the default so a
+    """Persist the chosen Live voice. Invalid IDs collapse to the default so a
     bad value can never reach the API and break the session."""
     ensure_config_dir()
     data = _read_for_write()
-    v = (voice_name or "").strip()
-    data["voice_name"] = v if v in AVAILABLE_VOICES else DEFAULT_VOICE
+    data["voice_name"] = _normalize_voice_name(voice_name)
     _write_config(data)
 
 

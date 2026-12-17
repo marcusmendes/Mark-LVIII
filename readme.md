@@ -227,7 +227,9 @@ you.
 | 🎙️ Real-time Voice | Ultra-low latency conversation in any language via Gemini Live API |
 | 🎨 Live Theming | Recolour the entire HUD from a hue wheel or hex — the avatar retints with it |
 | 〰️ Reactive HUD | Waveform pulses to real audio — your mic while listening, JARVIS while speaking |
-| 🎙️ Voice Picker | Choose from 5 native Gemini voices and switch live from the UI — no restart |
+| 🎙️ Voice Picker | Choose a Gemini Live voice from the **dynamic catalog** in ⚙ customise (`core/live_voices.py`); selection persists and applies on the next session rebuild — no app restart |
+| 🎭 Replicated voices (`voice_…`) | IDs from the Voices API that start with `voice_` use tier-3 **speaker** config on connect; if your account lacks access, JARVIS falls back to the default prebuilt voice and logs why |
+| 🇧🇷 Live speech language | Gemini Live sessions default to **pt-BR** speech (`SpeechConfig.language_code`); override by saving `speech_language_code` in config |
 | ♾️ Unlimited Sessions | Sliding-window context compression — one conversation can last for hours |
 | 🖥️ System Control | Launch apps, adjust volume/brightness, WiFi, shortcuts, power — all by voice |
 | 🧩 Autonomous Tasks | High-level planning for complex multi-step goals via agent mode |

@@ -337,29 +337,33 @@ class CustomizeOverlay(QWidget):
         self._user_input.setStyleSheet(_fs)
         lay.addWidget(self._user_input)
 
-        # ── Assistant voice — Gemini prebuilt voices ─────────────────────────
-        # Names are language-neutral proper nouns, so the row reads the same in
-        # every locale. Selecting one and applying rebuilds the Live session.
-        from memory.config_manager import AVAILABLE_VOICES, DEFAULT_VOICE
+        # ── Assistant voice — Gemini Live catalog (Voices API) ───────────────
+        from memory.config_manager import DEFAULT_VOICE
         lay.addSpacing(4)
         lay.addWidget(_lbl("ASSISTANT VOICE", 8, color=C.TEXT_DIM,
                             align=Qt.AlignmentFlag.AlignLeft))
-        self._sel_voice   = (voice or DEFAULT_VOICE)
-        if self._sel_voice not in AVAILABLE_VOICES:
-            self._sel_voice = DEFAULT_VOICE
-        self._voice_btns: dict[str, QPushButton] = {}
-        voice_row = QHBoxLayout(); voice_row.setSpacing(4)
-        for _v in AVAILABLE_VOICES:
-            b = QPushButton(_v)
-            b.setCheckable(True)
-            b.setFixedHeight(28)
-            b.setFont(hud_font(8, QFont.Weight.Bold))
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _=False, name=_v: self._on_voice_pick(name))
-            self._voice_btns[_v] = b
-            voice_row.addWidget(b)
-        lay.addLayout(voice_row)
-        self._refresh_voice_btns()
+        self._sel_voice = (voice or DEFAULT_VOICE).strip() or DEFAULT_VOICE
+        self._voice_catalog_ids: set[str] = set()
+        self._voice_status = _lbl("", 7, color=C.TEXT_DIM,
+                                  align=Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(self._voice_status)
+        _voice_combo_css = (
+            f"QComboBox {{ background: #000d12; color: {C.TEXT}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 3px; padding: 4px 8px; }}"
+            f"QComboBox:hover {{ border-color: {C.BORDER_B}; }}"
+            f"QComboBox:disabled {{ color: {C.TEXT_DIM}; }}"
+            f"QComboBox QAbstractItemView {{ background: #000d12; color: {C.TEXT}; "
+            f"selection-background-color: {C.PRI_GHO}; border: 1px solid {C.BORDER}; }}"
+        )
+        self._voice_combo = QComboBox()
+        self._voice_combo.setFont(hud_font(9))
+        self._voice_combo.setFixedHeight(30)
+        self._voice_combo.setStyleSheet(_voice_combo_css)
+        self._voice_combo.addItem("Loading voices…", "")
+        self._voice_combo.setEnabled(False)
+        self._voice_combo.currentIndexChanged.connect(self._on_voice_combo_changed)
+        lay.addWidget(self._voice_combo)
+        self._set_voice_status("Fetching voice catalog…")
 
         # ── UI colour — colour wheel ─────────────────────────────────────────
         lay.addSpacing(4)
@@ -434,26 +438,64 @@ class CustomizeOverlay(QWidget):
         lay.addLayout(btn_row)
 
     # ── voice selection ──────────────────────────────────────────────────────
-    def _on_voice_pick(self, name: str):
-        self._sel_voice = name
-        self._refresh_voice_btns()
+    def _set_voice_status(self, text: str) -> None:
+        self._voice_status.setText((text or "").strip())
 
-    def _refresh_voice_btns(self):
-        """Highlight the selected voice pill; dim the rest."""
-        for name, b in self._voice_btns.items():
-            on = (name == self._sel_voice)
-            b.setChecked(on)
-            if on:
-                b.setStyleSheet(f"""
-                    QPushButton {{ background: {C.PRI_GHO}; color: {C.PRI};
-                        border: 1px solid {C.PRI}; border-radius: 3px; }}
-                """)
-            else:
-                b.setStyleSheet(f"""
-                    QPushButton {{ background: transparent; color: {C.TEXT_MED};
-                        border: 1px solid {C.BORDER}; border-radius: 3px; }}
-                    QPushButton:hover {{ color: {C.TEXT}; border-color: {C.BORDER_B}; }}
-                """)
+    def _select_voice_in_combo(self, voice_id: str) -> None:
+        if not voice_id:
+            return
+        idx = self._voice_combo.findData(voice_id)
+        if idx >= 0:
+            self._voice_combo.blockSignals(True)
+            self._voice_combo.setCurrentIndex(idx)
+            self._voice_combo.blockSignals(False)
+
+    def _on_voice_combo_changed(self, _index: int) -> None:
+        vid = self._voice_combo.currentData()
+        if vid:
+            self._sel_voice = str(vid)
+
+    def apply_voice_catalog(self, result: object) -> None:
+        """Qt-thread: fill the voice combo from ``list_live_voices`` output."""
+        payload = result if isinstance(result, dict) else {}
+        voices = payload.get("voices") or []
+        err = payload.get("error")
+        ok = bool(payload.get("ok"))
+
+        self._voice_combo.blockSignals(True)
+        self._voice_combo.clear()
+        self._voice_catalog_ids.clear()
+
+        for entry in voices:
+            if not isinstance(entry, dict):
+                continue
+            vid = str(entry.get("id") or "").strip()
+            if not vid:
+                continue
+            label = str(entry.get("label") or vid)
+            self._voice_combo.addItem(label, vid)
+            self._voice_catalog_ids.add(vid)
+
+        if self._voice_combo.count() == 0:
+            self._voice_combo.addItem("— no voices listed —", "")
+            self._voice_combo.setEnabled(False)
+        else:
+            self._voice_combo.setEnabled(True)
+            self._select_voice_in_combo(self._sel_voice)
+            if self._voice_combo.currentData() in (None, ""):
+                self._voice_combo.setCurrentIndex(0)
+                data = self._voice_combo.currentData()
+                if data:
+                    self._sel_voice = str(data)
+
+        self._voice_combo.blockSignals(False)
+
+        if ok and voices:
+            self._set_voice_status(f"{len(voices)} voices from Gemini")
+        elif isinstance(err, dict):
+            self._set_voice_status(str(err.get("message") or "Could not load voices."))
+        else:
+            self._set_voice_status("Could not load voices.")
 
     # ── colour flow ──────────────────────────────────────────────────────────
     def _set_color(self, hx: str, update_wheel: bool = True, preview: bool = True):

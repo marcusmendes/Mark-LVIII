@@ -73,7 +73,8 @@ from actions.background_monitor import (
 from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import (
     get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
-    get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
+    get_push_to_talk_enabled, get_speech_language_code, get_thinking_enabled,
+    get_turn_tuning, get_voice,
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
 )
 from core                     import gemini as _gemini
@@ -91,6 +92,43 @@ from core.wake_word            import (
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
 WAKE_SLEEP_TIMEOUT = 120.0   # seconds (2 minutes)
+
+
+def build_live_voice_config(voice_id: str) -> types.VoiceConfig:
+    """Map a persisted Live voice id to ``types.VoiceConfig`` for Gemini Live.
+
+    Prebuilt names use ``prebuilt_voice_config``. Catalog IDs with the ``voice_``
+    prefix (tier-3 / replicated voices from the Voices API) use the ``voice``
+    speaker field — see ``openspec/changes/live-voice-replication/sdk-notes.md``.
+    """
+    vid = (voice_id or "").strip()
+    if vid.startswith("voice_"):
+        return types.VoiceConfig(voice=vid)
+    return types.VoiceConfig(
+        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=vid)
+    )
+
+
+def _is_replicated_voice_connect_error(err_str: str) -> bool:
+    """Heuristic: Live connect failed because a ``voice_…`` id is not allowed."""
+    low = (err_str or "").lower()
+    if any(k in low for k in ("replicat", "tier 3", "tier3", "voice sample")):
+        return True
+    if "voice" in low and any(
+        k in low
+        for k in (
+            "not available",
+            "not enabled",
+            "unavailable",
+            "permission",
+            "denied",
+            "unsupported",
+            "invalid speaker",
+        )
+    ):
+        return True
+    return "speech_config" in low or "speaker identifier" in low
+
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -1511,11 +1549,8 @@ class JarvisLive:
                 sliding_window=types.SlidingWindow(),
             ),
             speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=get_voice()
-                    )
-                )
+                language_code=get_speech_language_code(),
+                voice_config=build_live_voice_config(get_voice()),
             ),
         )
         if self._enhanced_live:
@@ -2963,6 +2998,22 @@ class JarvisLive:
                 err_str = str(e)
                 print(f"[JARVIS] Error ({type(e).__name__}): {e}")
                 traceback.print_exc()
+
+                from memory.config_manager import DEFAULT_VOICE, get_voice, save_voice
+                _selected_voice = get_voice()
+                if (
+                    _selected_voice.startswith("voice_")
+                    and _is_replicated_voice_connect_error(err_str)
+                ):
+                    save_voice(DEFAULT_VOICE)
+                    self.ui.write_log(
+                        f"SYS: Replicated voice ({_selected_voice}) is not available "
+                        f"on this account — restored prebuilt default ({DEFAULT_VOICE}). "
+                        "Replicated voices need tier 3 / Voices API access; pick another "
+                        "voice in ⚙ customise when your account supports them."
+                    )
+                    self._conn_backoff = 0
+                    continue
 
                 # Out of quota, or this model is not available to this key —
                 # step down the ladder and reconnect straight away. This is the

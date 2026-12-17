@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
+    _live_voices_sig = pyqtSignal(object)    # voice catalog for customise overlay
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -432,6 +433,8 @@ class MainWindow(QMainWindow):
         self._quiz_sig.connect(self._show_quiz)
         self._quiz_hide_sig.connect(self._hide_quiz)
         self._review_sig.connect(self._show_review)
+        self._live_voices_sig.connect(self._apply_live_voice_catalog)
+        self._live_voices_busy = False
         self._cam_stop = threading.Event()
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
@@ -2917,6 +2920,41 @@ class MainWindow(QMainWindow):
         ov.saved.connect(self._apply_name_update)
         self._show_popup(ov, CustomizeOverlay._OW, CustomizeOverlay._OH)
         self._customize_overlay = ov
+        self.request_live_voice_catalog()
+
+    def request_live_voice_catalog(self, force_refresh: bool = False) -> None:
+        """Fetch Gemini Live voices off the Qt thread for the customise overlay."""
+        if self._live_voices_busy:
+            return
+        self._live_voices_busy = True
+
+        def _work():
+            try:
+                from core.live_voices import list_live_voices
+                result = list_live_voices(force_refresh=force_refresh)
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "voices": [],
+                    "error": {"code": "internal", "message": str(exc)[:200]},
+                }
+            finally:
+                self._live_voices_busy = False
+            self._live_voices_sig.emit(result)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _apply_live_voice_catalog(self, result: object) -> None:
+        ov = self._customize_overlay
+        if ov is None:
+            return
+        try:
+            if not ov.isVisible():
+                return
+        except RuntimeError:
+            return
+        if hasattr(ov, "apply_voice_catalog"):
+            ov.apply_voice_catalog(result)
 
     def _preview_ui_color(self, hex_color: str):
         """Live preview — paints the whole interface the new colour (does NOT write to config)."""
