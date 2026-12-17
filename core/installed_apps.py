@@ -349,7 +349,7 @@ def closest(query: str, n: int = 5) -> list[str]:
     return list(dict.fromkeys(a.name for a in ranked))[:n]
 
 
-MODEL_TIER = "gemini-3.5-flash-lite"       # the small, fast rung (see core/tool_budget)
+MODEL_TIER = "gemini-4-hydrogen"           # the small, fast rung (see core/tool_budget)
 NAMES_SHOWN = 400
 
 
